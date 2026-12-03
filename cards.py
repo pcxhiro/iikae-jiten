@@ -53,7 +53,25 @@ def _wrap(draw, text, fnt, max_w):
             cur = ch
     if cur:
         lines.append(cur)
-    return lines
+    return _kinsoku(lines)
+
+
+# 行頭禁則（行の先頭に置かない文字）と行末禁則（行の末尾に置かない文字）
+_NO_START = "、。，．・：；！？」』）］｝〉》】ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮー…‥"
+_NO_END = "「『（［｛〈《【"
+
+
+def _kinsoku(lines):
+    """禁則処理（追い出し方式）。前の行の末尾1文字を次の行へ送って解消する。
+    行が長くなることはないので、レイアウトは崩れない。"""
+    fixed = []
+    for line in lines:
+        while (fixed and line and len(fixed[-1]) > 1
+               and (line[0] in _NO_START or fixed[-1][-1] in _NO_END)):
+            line = fixed[-1][-1] + line
+            fixed[-1] = fixed[-1][:-1]
+        fixed.append(line)
+    return fixed
 
 
 def _draw_block(draw, text, fnt, x, y, color, lh):
