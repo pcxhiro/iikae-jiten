@@ -39,4 +39,4 @@ jobs:
           SHEETS_REFRESH_TOKEN: ${{ secrets.SHEETS_REFRESH_TOKEN }}
           SHEET_ID: ${{ secrets.SHEET_ID }}
           VIDEO_PRIVACY: ${{ secrets.VIDEO_PRIVACY }}
-        run: python main.py
+        run: python -u main.py
