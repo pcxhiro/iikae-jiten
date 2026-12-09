@@ -46,11 +46,11 @@ def _font(kind, size, bold=False):
 def _wrap(draw, text, fnt, max_w):
     lines, cur = [], ""
     for ch in text:
-             if ch == "\n":
-                      lines.append(cur)
-                      cur = ""
-             elif ch == "\r":
-                      continue
+        if ch == "\n":
+            lines.append(cur)
+            cur = ""
+        elif ch == "\r":
+            continue
         elif draw.textlength(cur + ch, font=fnt) <= max_w:
             cur += ch
         else:
