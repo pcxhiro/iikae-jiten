@@ -119,6 +119,8 @@ PROMPT_TEMPLATE = """あなたは、長い会社員経験を持つベテラン�
 - 合計文字数は55〜75文字程度（15秒で余白を持って聞き取れる長さ）に収める。
 - カード1（20〜30文字）：社会人が心の中でつぶやく、解像度の高い弱音・ネガティブな本音。
   教科書的でなく、リアルで具体的な職場のワンシーンにする。過去のカード1と重複禁止。
+  場面設定（帰り道、朝、会議、昼休み、休日、夜など）は直近の投稿と変えること。
+  特に「帰り道」「帰宅後」の場面が続くと目立つので、直近で使われていたら別の場面にする。
 - カード2（30〜45文字）：「『〇〇』。〇〇」の形式。冒頭に「言い換え：」とは書かない。
   前半の『』で新しいラベル（比喩）を提示し、後半の1文はそのメタファー（世界観）を
   維持したまま言い切る。（例：『低電力モード』と言い換えたら、後半も「バッテリー」
@@ -201,15 +203,45 @@ def _rules_text(rules):
     return "\n".join(f"- {r}" for r in rules)
 
 
+# カード1の場面設定が偏る（例：「帰り道」が続く）と印象が単調になるため、
+# 場面の大分類を判定し、直近の投稿と同じ場面が続かないようにする
+# （生成・予備共通。2026-12-17 浩道の指摘）。
+_SCENE_WORDS = {
+    "帰り道・帰宅後": ("帰り道", "帰宅", "電車の中", "退勤", "家に帰", "帰って"),
+    "朝・出勤": ("朝", "出勤", "月曜", "始業", "目覚まし"),
+    "会議・打ち合わせ": ("会議", "打ち合わせ", "ミーティング"),
+    "昼休み": ("昼休み", "昼食", "ランチ"),
+    "休日": ("休日", "週末", "休みの日"),
+    "夜・就寝前": ("夜", "布団", "寝る前", "眠れ"),
+}
+
+
+def _scene(card1):
+    for name, words in _SCENE_WORDS.items():
+        if any(w in card1 for w in words):
+            return name
+    return None
+
+
+def _recent_scenes(log_rows, limit=3):
+    rows = [r for r in log_rows if r.get("カード1")][-limit:]
+    return {s for s in (_scene(r["カード1"]) for r in rows) if s}
+
+
 def _fallback(log_rows):
     used = {r.get("カード1", "") for r in log_rows}
     # 開始位置を日付でずらす。ログが読めなかった日でも、毎回同じ
     # 予備台本（先頭の1本）に寄って重複投稿になるのを防ぐため。
     start = datetime.date.today().toordinal() % len(FALLBACK_SCRIPTS)
     ordered = FALLBACK_SCRIPTS[start:] + FALLBACK_SCRIPTS[:start]
-    for s in ordered:
-        if s["card1"] not in used:
+    unused = [s for s in ordered if s["card1"] not in used]
+    # 直近の投稿と同じ場面設定の予備台本は後回しにする
+    recent = _recent_scenes(log_rows)
+    for s in unused:
+        if _scene(s["card1"]) not in recent:
             return dict(s)
+    if unused:
+        return dict(unused[0])
     return dict(ordered[0])
 
 
@@ -239,35 +271,60 @@ def generate(log_rows, rules):
         from google import genai
         from google.genai import types
         client = genai.Client(api_key=api_key)
-        prompt = PROMPT_TEMPLATE.format(
-            history=_history_text(log_rows), rules=_rules_text(rules))
-        res = None
-        last_err = None
-        # 503（混雑）など一時的な失敗に備えて最大3回まで再試行する
-        for attempt in range(3):
-            try:
-                res = client.models.generate_content(
-                    model=model,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json", temperature=1.0),
-                )
-                break
-            except Exception as e:
-                last_err = e
-                print(f"[script] Gemini attempt {attempt + 1} failed ({e})")
-                if attempt < 2:
-                    time.sleep(20 * (attempt + 1))
-        if res is None:
-            raise RuntimeError(f"Gemini failed after retries: {last_err}")
-        data = json.loads(res.text)
-        c2 = str(data.get("card2", "")).lstrip()
-        for p in ("言い換え：", "言い換え:"):
-            if c2.startswith(p):
-                c2 = c2[len(p):]
-        data["card2"] = c2
-        _validate(data)
-        data.setdefault("new_rule", "")
+        recent_scenes = _recent_scenes(log_rows)
+        avoid_note = ""
+        data = None
+        for regen in range(3):
+            prompt = PROMPT_TEMPLATE.format(
+                history=_history_text(log_rows), rules=_rules_text(rules))
+            prompt += avoid_note
+            res = None
+            last_err = None
+            # 503（混雑）など一時的な失敗に備えて最大3回まで再試行する
+            for attempt in range(3):
+                try:
+                    res = client.models.generate_content(
+                        model=model,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            response_mime_type="application/json",
+                            temperature=1.0),
+                    )
+                    break
+                except Exception as e:
+                    last_err = e
+                    print(f"[script] Gemini attempt {attempt + 1} failed ({e})")
+                    if attempt < 2:
+                        time.sleep(20 * (attempt + 1))
+            if res is None:
+                raise RuntimeError(f"Gemini failed after retries: {last_err}")
+            candidate = json.loads(res.text)
+            c2 = str(candidate.get("card2", "")).lstrip()
+            for p in ("言い換え：", "言い換え:"):
+                if c2.startswith(p):
+                    c2 = c2[len(p):]
+            candidate["card2"] = c2
+            _validate(candidate)
+            candidate.setdefault("new_rule", "")
+            # 直近の投稿と同じ場面設定だと偏りが目立つので作り直す。
+            # 3回とも重なったら、場面の違う予備台本に切り替える。
+            scene = _scene(str(candidate.get("card1", "")))
+            if scene and scene in recent_scenes:
+                if regen < 2:
+                    print(f"[script] scene streak ({scene}); regenerating")
+                    avoid_note = (
+                        "\n\n# 追加の指示（必ず守ること）\n"
+                        f"直近の投稿で「{scene}」の場面設定が使われています。"
+                        "同じ場面が続くと目立つので、今回はその場面を使わず、"
+                        "別の時間帯・別の場所のワンシーンでカード1を"
+                        "作ってください。")
+                    continue
+                print("[script] scene streak persists; using fallback")
+                return _fallback(log_rows)
+            data = candidate
+            break
+        if data is None:
+            return _fallback(log_rows)
         print(f"[script] generated by Gemini ({model})")
         return data
     except Exception as e:
